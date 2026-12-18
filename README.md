@@ -1,83 +1,66 @@
-# WC_videoDownload - 微信视频号视频下载器
+---
+name: wc-video-downloader
+description: 下载微信视频号/朋友圈内容到本地硬盘，视频与图文多图自动分流。触发条件：用户提供 weixin.qq.com/sph/xxx 格式分享链接并要求下载。视频存 E:/05-下载/Workbuddy-download，图文多图存 E:/05-下载/Workbuddy-download/PIC/<作者>_<描述>_<日期>/。无需微信登录态、无需证书、无需手动配代理。
+metadata:
+  version: "1.1.0"
+  date: "2026-12-19"
+---
 
-一个轻量级的微信视频号视频下载工具，采用两步解析法获取视频直链，无需登录、无需证书、无需修改代理。
+# WC Video Downloader - 微信视频号 / 图文下载器
+
+一个轻量级的微信视频号内容下载技能，采用两步解析法获取直链，**视频与图文多图自动分流**，无需登录、无需证书、无需手动配代理。
 
 ## ✨ 特性
 
-- **零配置**：无需安装证书，无需登录微信
-- **在线解析**：复用公开解析服务，无需自建服务器
-- **多编码支持**：同时提供 H.264（兼容版）和 H.265（省空间版）
-- **进度显示**：实时显示下载进度和预计大小
-- **完整性验证**：自动使用 ffmpeg 验证下载的视频文件
-- **智能命名**：根据作者和描述自动生成文件名
-
-## 🚀 快速开始
-
-### 命令行使用
-
-```bash
-# 基本用法：下载 H.264 版本
-python3 resolve_video.py --url "https://weixin.qq.com/sph/AO22ZztN3h"
-
-# 指定输出目录
-python3 resolve_video.py --url "https://weixin.qq.com/sph/AO22ZztN3h" --output-dir "/path/to/downloads"
-
-# 下载所有可用版本
-python3 resolve_video.py --url "https://weixin.qq.com/sph/AO22ZztN3h" --quality all
-```
-
-### 参数说明
-
-| 参数 | 必填 | 默认值 | 说明 |
-|------|------|--------|------|
-| `--url` | ✓ | - | 视频号分享链接 |
-| `--quality` | | `h264` | 视频编码：`h264` / `h265` / `all` |
-| `--output-dir` | | `E:/05-下载/Workbuddy-download` | 输出目录 |
-| `--timeout` | | `30` | 请求超时秒数 |
+- **零配置**：无需安装证书，无需登录微信，无需手动开代理
+- **内容自动分流**：有 `h264VideoInfo` → 下 mp4；有 `picInfo`（图文）→ 自动下载全部原图
+- **直连优先 + 代理回退**：解析服务与 finder.video.qq.com 均为国内可直连资源，默认直连；失败时自动探测 7897/7890 代理端口回退
+- **在线解析**：复用公开解析服务 wx.defou.ai
+- **多编码支持**：视频同时支持 H.264（兼容版）和 H.265（省空间版）
+- **进度显示 / 完整性验证**：视频实时进度 + ffmpeg 验证；图片逐张校验文件头与分辨率
+- **智能命名**：按作者 + 描述 + 日期归类，图片按 `01.jpg` 顺序编号
 
 ## 🔧 工作原理
 
+### 两步解析法
+
 ```
-┌─────────────────────────────────────────────────────────────┐
-│                    用户操作流程                              │
-├─────────────────────────────────────────────────────────────┤
-│                                                             │
-│  weixin.qq.com/sph/xxx                                     │
-│       ↓                                                     │
-│  POST /api/fetch_video_profile                             │
-│       ↓                                                     │
-│  ┌──────────────────────────────────────────────┐          │
-│  │         wx.defou.ai (Cloudflare Worker)      │          │
-│  │                                              │          │
-│  │  第一步：调用元宝接口                         │          │
-│  │  POST https://yuanbao.tencent.com/api/...   │          │
-│  │  → 获取 exportId + token                     │          │
-│  │                                              │          │
-│  │  第二步：查询 Feed 信息                        │          │
-│  │  POST https://channels.weixin.qq.com/...    │          │
-│  │  → 返回 H.264/H.265 视频直链                 │          │
-│  └──────────────────────────────────────────────┘          │
-│       ↓                                                     │
-│  finder.video.qq.com/251/.../stodownload?...              │
-│       ↓                                                     │
-│  本地保存为 MP4 文件                                       │
-│                                                             │
-└─────────────────────────────────────────────────────────────┘
+weixin.qq.com/sph/xxx (视频号分享链接)
+         ↓
+POST /api/fetch_video_profile
+         ↓
+wx.defou.ai (Cloudflare Worker)
+         ├─ 第一步：调用元宝接口
+         │     POST https://yuanbao.tencent.com/api/weixin/get_parse_result
+         │     → 返回 exportId + token
+         │
+         └─ 第二步：查询 Feed 信息
+               POST https://channels.weixin.qq.com/finder-preview/api/feed/get_feed_info
+               → 返回 H.264/H.265 视频直链
+         ↓
+finder.video.qq.com/251/.../stodownload?...
+         ↓
+    ┌────────┴────────┐
+    ↓                 ↓
+h264VideoInfo      picInfo (图文多图)
+    ↓                 ↓
+本地保存为 MP4    保存到 PIC/<作者>_<描述>_<日期>/01.jpg...
 ```
 
 ### 技术细节
 
-**两步解析法：**
+**第一步：元宝接口解析**
+- 端点：`https://yuanbao.tencent.com/api/weixin/get_parse_result`
+- 入参：
+  - `type`: video_channel_url
+  - `url`: 视频号分享链接
+  - `scene`: 1
+- 出参：`wx_export_id` (exportId) 和 `playable_url` (含 token)
 
-1. **元宝接口解析**
-   - 端点：`https://yuanbao.tencent.com/api/weixin/get_parse_result`
-   - 入参：`type=video_channel_url`, `url=<分享链接>`, `scene=1`
-   - 出参：`wx_export_id` (exportId) 和 `playable_url` (含 token)
-
-2. **Feed信息查询**
-   - 端点：`https://channels.weixin.qq.com/finder-preview/api/feed/get_feed_info`
-   - 入参：`generalToken` 和 `exportId`
-   - 出参：完整的视频元数据，包括 H.264/H.265 视频直链
+**第二步：Feed信息查询**
+- 端点：`https://channels.weixin.qq.com/finder-preview/api/feed/get_feed_info`
+- 入参：`generalToken` 和 `exportId`
+- 出参：完整的视频元数据，包括 H.264/H.265 视频直链
 
 **关键点：**
 - 不需要微信登录态
@@ -85,33 +68,54 @@ python3 resolve_video.py --url "https://weixin.qq.com/sph/AO22ZztN3h" --quality 
 - 无需安装中间人证书
 - 视频URL有时效性（约5分钟），需尽快下载
 
-## 📦 安装
+## 🚀 使用方法
 
-### 系统要求
+### 自动触发（推荐）
+直接给我链接即可，脚本自动判断视频还是图文多图：
+> "下载这个 https://weixin.qq.com/sph/AO22ZztN3h"（视频）
+> "下载此朋友圈图片 https://weixin.qq.com/sph/A9pRpP1yNK"（图文多图）
 
-- Python 3.10+
-- Windows / macOS / Linux
-
-### 依赖项
-
+### 手动执行
 ```bash
-pip install requests
-# 可选：ffmpeg（用于视频验证）
+# 视频
+"C:/Users/Administrator/AppData/Local/Programs/Python/Python313/python.exe" \
+  ~/.workbuddy/skills/wc-video-downloader/scripts/resolve_video.py \
+  --url "https://weixin.qq.com/sph/AO22ZztN3h"
+
+# 图文多图（同样命令，自动识别）
+"C:/Users/Administrator/AppData/Local/Programs/Python/Python313/python.exe" \
+  ~/.workbuddy/skills/wc-video-downloader/scripts/resolve_video.py \
+  --url "https://weixin.qq.com/sph/A9pRpP1yNK"
 ```
+> 注：用系统 Python（已装 `requests`），不要用 WorkBuddy 内置 `python3`（可能缺 requests）。
 
-### 克隆仓库
+### 参数说明
 
-```bash
-git clone https://github.com/<username>/WC_videoDownload.git
-cd WC_videoDownload
+| 参数 | 必填 | 默认值 | 说明 |
+|------|------|--------|------|
+| `--url` | ✓ | - | 视频号/图文分享链接 (weixin.qq.com/sph/xxx) |
+| `--quality` | | h264 | 视频编码格式：h264/h265/all（图文时忽略） |
+| `--output-dir` | | E:/05-下载/Workbuddy-download | 视频输出目录 |
+| `--pic-dir` | | `<output-dir>/PIC` | 图片输出根目录，实际存其下 `<作者>_<描述>_<日期>/` |
+| `--timeout` | | 40 | 请求超时秒数 |
+
+## 📦 文件结构
+
+```
+~/.workbuddy/skills/wc-video-downloader/
+├── skill.md                    # 技能说明文档
+├── README.md                   # 项目文档
+├── LICENSE                     # MIT License
+└── scripts/
+    └── resolve_video.py        # 核心下载脚本
 ```
 
 ## 🎯 使用示例
 
 ### 示例 1：基本下载
-
 ```bash
-python3 resolve_video.py --url "https://weixin.qq.com/sph/AO22ZztN3h"
+python3 ~/.workbuddy/skills/wc-video-downloader/scripts/resolve_video.py \
+  --url "https://weixin.qq.com/sph/AO22ZztN3h"
 ```
 
 输出：
@@ -128,7 +132,7 @@ python3 resolve_video.py --url "https://weixin.qq.com/sph/AO22ZztN3h"
 ==================================================
 
 [2/3] 正在下载 (H264版本)...
-  目标: ./downloads/佳佳玻璃_视频号_H264.mp4
+  目标: E:/05-下载/Workbuddy-download/佳佳玻璃_视频号_H264.mp4
   预计大小: 11.1 MB
   进度: 11.1MB / 11.1MB (100.0%)
   ✓ 完成: 11.1 MB
@@ -138,36 +142,28 @@ python3 resolve_video.py --url "https://weixin.qq.com/sph/AO22ZztN3h"
   Stream #0:0[0x1](und): Video: h264 (High), 1024x576, 30 fps
 ```
 
-### 示例 2：批量下载多个视频
-
+### 示例 2：批量下载
 ```bash
 for url in "https://weixin.qq.com/sph/xxx1" "https://weixin.qq.com/sph/xxx2"; do
-    python3 resolve_video.py --url "$url"
+    python3 ~/.workbuddy/skills/wc-video-downloader/scripts/resolve_video.py \
+      --url "$url" --quality all
 done
 ```
 
 ## ⚠️ 注意事项
 
-1. **时效性**：视频下载链接有效期约 5 分钟，获取后请尽快下载
-2. **版权**：请仅下载您有权访问的内容，尊重创作者权益
-3. **可用性**：本工具依赖第三方解析服务 `wx.defou.ai`，如服务不可用可稍后重试
-4. **合规**：仅限个人学习研究使用，请勿用于商业目的
-
-## 🏗️ 项目结构
-
-```
-WC_videoDownload/
-├── README.md                  # 项目说明文档
-├── resolve_video.py           # 核心下载脚本
-├── requirements.txt           # Python 依赖
-└── LICENSE                    # MIT License
-```
+1. **时效性**：直链（视频与图片）有效期约 5 分钟，脚本每次现解析现下载，勿复用旧链接
+2. **网络**：解析服务与 `finder.video.qq.com` 为国内资源，默认直连即可；本机代理端口会变（7897/7890），脚本自动探测回退，无需手工设置
+3. **内容分流**：判断依据是解析返回的 `picInfo` 且无视频直链；纯图文走图片分支，视频号走视频分支
+4. **图片格式**：按文件头自动识别 JPG/PNG/WEBP/GIF/HEIC，扩展名随之而定，非缩略图原图保存
+5. **可用性**：依赖第三方解析服务 `wx.defou.ai`，如返回 HTTP 500 `missing wx_export_id` 多为分享链接过期或非公开，让用户重复制新链接
+6. **版权**：请仅下载您有权访问的内容，尊重创作者权益
 
 ## 📝 开发说明
 
 ### 添加新平台支持
 
-如需支持其他视频平台，可在 `resolve_video.py` 中添加新的解析函数：
+如需支持其他视频平台，可在脚本中添加新的解析函数：
 
 ```python
 def resolve_platform(url: str) -> dict:
@@ -178,7 +174,7 @@ def resolve_platform(url: str) -> dict:
 
 ### 自定义解析服务
 
-如果自有解析服务，只需修改：
+如果自有解析服务，只需修改脚本顶部的常量：
 
 ```python
 RESOLVER_URL = "https://your-resolver.com/api/fetch_video_profile"
@@ -187,7 +183,8 @@ RESOLVER_URL = "https://your-resolver.com/api/fetch_video_profile"
 ## 🙏 致谢
 
 - [ltaoo/wx_channels_download](https://github.com/ltaoo/wx_channels_download) - 开源的微信视频号下载工具，本项目借鉴其在线解析架构
-- [wx.defou.ai](https://wx.defou.ai) - 由 wangdefou 部署的 Cloudflare Workers 解析服务
+- [wangdefou/wx_channels_download](https://github.com/wangdefou/wx_channels_download) - Cloudflare Workers 部署的在线解析服务
+- [guaishou23888/WC_videoDownload](https://github.com/guaishou23888/WC_videoDownload) - GitHub 开源仓库
 
 ## 📄 License
 
