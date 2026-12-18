@@ -1,11 +1,3 @@
----
-name: wc-video-downloader
-description: 下载微信视频号/朋友圈内容到本地硬盘，视频与图文多图自动分流。触发条件：用户提供 weixin.qq.com/sph/xxx 格式分享链接并要求下载。视频存 E:/05-下载/Workbuddy-download，图文多图存 E:/05-下载/Workbuddy-download/PIC/<作者>_<描述>_<日期>/。无需微信登录态、无需证书、无需手动配代理。
-metadata:
-  version: "1.1.0"
-  date: "2026-12-19"
----
-
 # WC Video Downloader - 微信视频号 / 图文下载器
 
 一个轻量级的微信视频号内容下载技能，采用两步解析法获取直链，**视频与图文多图自动分流**，无需登录、无需证书、无需手动配代理。
