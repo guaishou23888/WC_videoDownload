@@ -1,0 +1,16 @@
+{
+  "name": "wc-video-downloader",
+  "version": "1.1.0",
+  "description": "微信视频号/朋友圈图文下载器 - 视频与多图自动分流",
+  "trigger_patterns": [
+    "weixin.qq.com/sph/",
+    "视频号",
+    "下载视频号",
+    "朋友圈图片",
+    "图文多图",
+    "wechat channel"
+  ],
+  "entry_point": "scripts/resolve_video.py",
+  "dependencies": ["requests"],
+  "created": "2026-11-12"
+}
