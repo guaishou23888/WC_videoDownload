@@ -300,11 +300,18 @@ def validate_video(path: str) -> bool:
         return True
 
 
-def generate_filename(author: str, description: str, quality: str) -> str:
+def generate_filename(author: str, description: str, quality: str, video_url: str = "") -> str:
+    """生成文件名；加入直链短哈希，避免同作者/空描述/同分钟的不同视频撞名误判为已存在"""
+    import hashlib
+
     safe_author = _safe_name(author, 40)
-    keywords = "".join(c for c in description if c.isalnum() or c in " _-")[:20]
+    keywords = "".join(c for c in description if c.isalnum() or c in " _-")[:20].strip()
     timestamp = time.strftime("%Y%m%d_%H%M")
-    filename = f"{safe_author}_视频号_{keywords}_H{quality}_{timestamp}.mp4"
+    uid = hashlib.md5(video_url.encode("utf-8")).hexdigest()[:6] if video_url else ""
+    parts = [safe_author, "视频号", keywords, f"H{quality}", timestamp]
+    if uid:
+        parts.append(uid)
+    filename = "_".join(p for p in parts if p) + ".mp4"
     return filename[:200]
 
 
@@ -351,7 +358,7 @@ def main():
                 if q == "h264":
                     print("  ⚠ H.264版本不可用")
                 continue
-            filename = generate_filename(info["author"], info["description"], "H" + q.upper().replace("H", ""))
+            filename = generate_filename(info["author"], info["description"], "H" + q.upper().replace("H", ""), video_url)
             output_path = os.path.join(args.output_dir, filename)
             if os.path.exists(output_path):
                 print(f"  跳过已存在: {filename}")
