@@ -12,8 +12,9 @@
     - 图文多图 (picInfo)                  -> 下载全部原图到 output-dir/PIC/<作者>_<描述>_<日期>/
 
 网络策略:
-    解析服务与 finder.video.qq.com 均为国内可直连资源，默认直连；
-    直连失败时自动回退到本机代理（自动探测 7897 / 7890 端口）。
+    解析服务 wx.defou.ai 部署在 Cloudflare，优先走本机系统代理（自动探测 7890 / 7897
+    及环境变量代理），直连作为回退；finder.video.qq.com 等国内 CDN 直连优先。
+    所有请求执行「多通道 x 多轮重试」，单一通道 TLS 抖动时自动切换，不影响下载。
 """
 
 import argparse
@@ -33,7 +34,7 @@ urllib3.disable_warnings()
 RESOLVER_URL = "https://wx.defou.ai/api/fetch_video_profile"
 DEFAULT_OUTPUT_DIR = "E:/05-下载/Workbuddy-download"
 DEFAULT_PIC_DIR = DEFAULT_OUTPUT_DIR + "/PIC"
-PROXY_PORTS = [7897, 7890]  # 本机代理常见端口，按优先级探测
+PROXY_PORTS = [7890, 7897]  # 本机 Clash Verge 常用端口，按优先级探测
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -68,40 +69,73 @@ def parse_args():
     return parser.parse_args()
 
 
-def _proxy_candidates():
-    """返回 [(名称, proxies_dict), ...]，直连优先 + 已监听的代理端口"""
-    cands = [("直连", {})]
+def _port_alive(port: int) -> bool:
+    """用 TCP 连接快速判断本地代理端口是否监听（比 HTTP 探测更可靠）"""
+    import socket
+
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+            return True
+    except OSError:
+        return False
+
+
+def _proxy_candidates(prefer_proxy: bool = False):
+    """返回 [(名称, proxies_dict), ...]：只收录实际监听的代理，另加环境变量代理"""
+    import socket
+
+    proxies = []
+    seen = set()
     for port in PROXY_PORTS:
-        p = f"http://127.0.0.1:{port}"
-        try:
-            requests.get(p, timeout=1.5, proxies={})
-            cands.append((f"代理:{port}", {"http": p, "https": p}))
-        except requests.exceptions.ConnectionError:
-            # 代理未监听，但 CONNECT 代理对根路径可能返回 400，也算存活
-            pass
-        except Exception:
-            cands.append((f"代理:{port}", {"http": p, "https": p}))
-    return cands
+        if _port_alive(port):
+            p = f"http://127.0.0.1:{port}"
+            proxies.append((f"代理:{port}", {"http": p, "https": p}))
+            seen.add(p)
+    # 兼容 WorkBuddy sandbox 等注入的环境代理
+    for key in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
+        p = os.environ.get(key, "").strip()
+        if p and p not in seen and p.startswith("http://"):
+            host = urlparse(p).hostname or ""
+            port = urlparse(p).port
+            if host in ("127.0.0.1", "localhost") and port and _port_alive(port):
+                proxies.append((f"环境代理:{port}", {"http": p, "https": p}))
+                seen.add(p)
+    direct = [("直连", {})]
+    return proxies + direct if prefer_proxy else direct + proxies
 
 
-def http_request(method: str, url: str, **kwargs):
+def http_request(method: str, url: str, prefer_proxy: bool = False, retries: int = 3, **kwargs):
     """
-    直连优先，失败自动回退代理。
-    返回 requests.Response；全部失败抛出最后一次异常。
+    多通道 x 多轮重试：
+      - prefer_proxy=True 用于 Cloudflare 等海外解析服务（代理优先，直连兜底）
+      - prefer_proxy=False 用于国内 CDN（直连优先，代理兜底）
+    任一通道成功即返回；HTTP 5xx 也视为失败并切通道重试。
     """
+    cands = _proxy_candidates(prefer_proxy)
+    if not cands:
+        cands = [("直连", {})]
     last_err = None
-    for name, proxies in _proxy_candidates():
-        try:
-            kw = dict(kwargs)
-            kw.setdefault("timeout", 40)
-            kw.setdefault("verify", False)
-            kw["proxies"] = proxies
-            resp = requests.request(method, url, **kw)
-            return resp
-        except Exception as e:
-            last_err = e
-            continue
-    raise RuntimeError(f"网络请求失败（直连及代理均不可用）: {last_err}")
+    for attempt in range(1, retries + 1):
+        for name, proxies in cands:
+            try:
+                kw = dict(kwargs)
+                kw.setdefault("timeout", 40)
+                kw.setdefault("verify", False)
+                kw["proxies"] = proxies
+                resp = requests.request(method, url, **kw)
+                if resp.status_code >= 500:
+                    raise RuntimeError(f"HTTP {resp.status_code}")
+                if attempt > 1 or name != cands[0][0]:
+                    print(f"  [网络自愈] 第{attempt}轮经 {name} 成功")
+                return resp
+            except Exception as e:
+                last_err = e
+                continue
+        if attempt < retries:
+            time.sleep(1.5 * attempt)
+    raise RuntimeError(
+        f"网络请求失败（已尝试 {retries} 轮通道: {', '.join(n for n, _ in cands)}）: {last_err}"
+    )
 
 
 def resolve_content(url: str, timeout: int = 40) -> dict:
@@ -112,6 +146,7 @@ def resolve_content(url: str, timeout: int = 40) -> dict:
     resp = http_request(
         "POST",
         RESOLVER_URL,
+        prefer_proxy=True,
         json={"url": url},
         headers={"Content-Type": "application/json"},
         timeout=timeout,
